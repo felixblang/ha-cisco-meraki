@@ -206,6 +206,100 @@ async def test_counts_drop_once_held(
     assert hass.states.get(FULL_FRAME_PEOPLE).state == "0"
 
 
+def _fire_vehicles(hass: HomeAssistant, count: int) -> None:
+    async_fire_mqtt_message(
+        hass, f"{PREFIX}/{ENTRANCE}", f'{{"ts":1, "counts":{{"vehicle":{count}}}}}'
+    )
+
+
+@pytest.mark.usefixtures("mqtt_mock", "mock_client")
+async def test_drop_is_written_when_camera_goes_quiet(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A car that drives off shows as gone even if the camera stops publishing."""
+    await _setup(hass, mock_config_entry)
+    _fire_vehicles(hass, 1)
+    await hass.async_block_till_done()
+    _fire_vehicles(hass, 0)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.mv12_entrance_vehicles").state == "1"
+
+    # No further message: the held drop is written once it has lasted long enough.
+    freezer.tick(COUNT_DROP_HOLD - timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.mv12_entrance_vehicles").state == "1"
+    freezer.tick(timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.mv12_entrance_vehicles").state == "0"
+
+
+@pytest.mark.usefixtures("mqtt_mock", "mock_client")
+async def test_held_drop_writes_the_latest_count(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A count that keeps dropping while held ends at the latest count."""
+    await _setup(hass, mock_config_entry)
+    _fire_people(hass, 3)
+    await hass.async_block_till_done()
+    _fire_people(hass, 2)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=1))
+    _fire_people(hass, 1)
+    await hass.async_block_till_done()
+
+    freezer.tick(COUNT_DROP_HOLD)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(FULL_FRAME_PEOPLE).state == "1"
+
+
+@pytest.mark.usefixtures("mqtt_mock", "mock_client")
+async def test_held_drop_is_dropped_when_count_returns(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A count that comes back before the hold ends cancels the held drop."""
+    await _setup(hass, mock_config_entry)
+    _fire_vehicles(hass, 1)
+    await hass.async_block_till_done()
+    first = hass.states.get("sensor.mv12_entrance_vehicles").last_reported
+    _fire_vehicles(hass, 0)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=1))
+    _fire_vehicles(hass, 1)
+    await hass.async_block_till_done()
+
+    freezer.tick(COUNT_DROP_HOLD)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    vehicles = hass.states.get("sensor.mv12_entrance_vehicles")
+    assert vehicles.state == "1"
+    assert vehicles.last_reported == first
+
+
+@pytest.mark.usefixtures("mqtt_mock", "mock_client", "freezer")
+async def test_held_drop_is_cancelled_on_unload(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    """Unloading the entry leaves no timer of a held drop behind."""
+    await _setup(hass, mock_config_entry)
+    _fire_people(hass, 1)
+    await hass.async_block_till_done()
+    _fire_people(hass, 0)
+    await hass.async_block_till_done()
+
+    # The test harness fails the test on a timer left behind.
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
 @pytest.mark.usefixtures("mqtt_mock", "mock_client", "freezer")
 async def test_unknown_cameras_are_ignored(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry

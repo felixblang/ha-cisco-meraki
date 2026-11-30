@@ -309,8 +309,8 @@ and Home Assistant compiles the statistics as for any other sensor.
 
 Detections flicker: a parked car is lost for a frame and found again. So that a count
 does not drop and come back several times a second, a count that rises is written at
-once, and one that drops only after the camera has reported the lower count for 3
-seconds. Illuminance is written in whole lux.
+once, and one that drops only once it has stayed lower for 3 seconds, also when the
+camera stops publishing in the meantime. Illuminance is written in whole lux.
 
 Cameras that have not published over MQTT for 2 minutes, or whose broker Home
 Assistant cannot reach, are polled through the Dashboard API every minute instead.
