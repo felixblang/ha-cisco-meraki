@@ -9,10 +9,12 @@ into 5-minute and hourly statistics at the time it was measured instead.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from homeassistant.components.recorder import get_instance
@@ -138,28 +140,52 @@ class MerakiStatistic:
         short_ready = min(
             _floor(self.watermark, SHORT_TERM), _floor(compiled_until, SHORT_TERM)
         )
+        # Energy since hour_done, carried from one 5-minute period to the next so
+        # each reading is integrated once, not again for every period.
+        energy = (
+            self._energy(self.hour_done, self.short_done)
+            if self.kind.is_energy
+            else 0.0
+        )
         while self.short_done + SHORT_TERM <= short_ready:
-            if row := self._row(self.short_done, self.short_done + SHORT_TERM):
+            end = self.short_done + SHORT_TERM
+            if self.kind.is_energy:
+                energy += self._energy(self.short_done, end)
+                total = self.hour_sum + energy
+                short_rows.append(
+                    StatisticData(start=self.short_done, state=total, sum=total)
+                )
+            elif row := self._mean_row(self.short_done, end):
                 short_rows.append(row)
-            self.short_done += SHORT_TERM
+            self.short_done = end
 
         hour_ready = min(_floor(self.watermark, HOUR), _floor(compiled_until, HOUR))
         while self.hour_done + HOUR <= min(hour_ready, self.short_done):
             end = self.hour_done + HOUR
-            if row := self._row(self.hour_done, end):
-                hourly_rows.append(row)
             if self.kind.is_energy:
                 self.hour_sum += self._energy(self.hour_done, end)
+                hourly_rows.append(
+                    StatisticData(
+                        start=self.hour_done, state=self.hour_sum, sum=self.hour_sum
+                    )
+                )
+            elif row := self._mean_row(self.hour_done, end):
+                hourly_rows.append(row)
             self.hour_done = end
             self._prune()
 
         return short_rows, hourly_rows
 
-    def _row(self, start: datetime, end: datetime) -> StatisticData | None:
-        if self.kind.is_energy:
-            total = self.hour_sum + self._energy(self.hour_done or start, end)
-            return StatisticData(start=start, state=total, sum=total)
-        values = [value for ts, value in self.readings if start <= ts < end]
+    def _between(self, start: datetime, end: datetime) -> list[tuple[datetime, float]]:
+        """Return the readings from start up to end; they are kept in time order."""
+        return self.readings[
+            bisect_left(self.readings, start, key=_reading_ts) : bisect_left(
+                self.readings, end, key=_reading_ts
+            )
+        ]
+
+    def _mean_row(self, start: datetime, end: datetime) -> StatisticData | None:
+        values = [value for _, value in self._between(start, end)]
         if not values:
             return None
         return StatisticData(
@@ -172,12 +198,12 @@ class MerakiStatistic:
     def _energy(self, start: datetime, end: datetime) -> float:
         """Return the energy (kWh) used between start and end."""
         if self.kind is StatisticKind.ENERGY_DELTA:
-            return sum(wh for ts, wh in self.readings if start <= ts < end) / 1000
-        # Integrate power (W) over time.
+            return sum(wh for _, wh in self._between(start, end)) / 1000
+        # Integrate power (W) over time, from the last reading before start on.
+        first = max(bisect_left(self.readings, start, key=_reading_ts) - 1, 0)
+        last = bisect_left(self.readings, end, key=_reading_ts)
         watt_seconds = 0.0
-        for (ts, watts), (next_ts, _) in zip(
-            self.readings, self.readings[1:], strict=False
-        ):
+        for (ts, watts), (next_ts, _) in pairwise(self.readings[first : last + 1]):
             if next_ts - ts > MAX_POWER_GAP:
                 continue
             overlap = (min(next_ts, end) - max(ts, start)).total_seconds()
@@ -189,12 +215,14 @@ class MerakiStatistic:
         hour_done = self.hour_done
         if hour_done is None:
             return
-        keep = next(
-            (i for i, (ts, _) in enumerate(self.readings) if ts >= hour_done),
-            len(self.readings),
-        )
+        keep = bisect_left(self.readings, hour_done, key=_reading_ts)
         # Keep the last reading before the hour so energy can be integrated from it.
-        self.readings = self.readings[max(keep - 1, 0) :]
+        if keep > 1:
+            del self.readings[: keep - 1]
+
+
+def _reading_ts(reading: tuple[datetime, float]) -> datetime:
+    return reading[0]
 
 
 def build_metadata(

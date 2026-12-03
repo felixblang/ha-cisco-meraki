@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -112,3 +113,33 @@ def test_energy_skips_gaps() -> None:
     _minutes(stat, {0: 600, 1: 600, 40: 600, 41: 600})
     # Two minutes of 600 W; the 39 minutes in between are a gap.
     assert stat.energy_total == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("kind", [StatisticKind.MEAN, StatisticKind.ENERGY])
+def test_long_backfill_is_collected_quickly(kind: StatisticKind) -> None:
+    """
+    A day of readings after two weeks offline is collected without a long block.
+
+    Statistics resume where they were last written, and some sensors report every
+    second. This runs on the event loop, so it has to stay far below a second.
+    """
+    stat = _stat(kind)
+    stat.hour_done = stat.short_done = T0 - timedelta(days=14)
+    for second in range(24 * 3600):
+        stat.add(T0 + timedelta(seconds=second), 600)
+
+    started = time.perf_counter()
+    short, hourly = stat.collect(T0 + timedelta(days=1))
+    assert time.perf_counter() - started < 1
+
+    # The last hour and 5 minutes wait for a later reading to complete them.
+    assert hourly[-1]["start"] == T0 + timedelta(hours=22)
+    assert short[-1]["start"] == T0 + timedelta(hours=23, minutes=50)
+    if kind is StatisticKind.MEAN:
+        # Only the day with readings has rows.
+        assert len(short) == 24 * 12 - 1
+        assert len(hourly) == 23
+    else:
+        # The energy rows carry on through the gap; 600 W for 23 hours is 13.8 kWh.
+        assert len(hourly) == 14 * 24 + 23
+        assert hourly[-1]["sum"] == pytest.approx(13.8, abs=1e-3)
