@@ -259,14 +259,15 @@ async def test_options_flow_ssids_and_off(
     assert schema[ssids].config["options"] == ["Guests", "Home"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {CONF_TRACK_CLIENTS: False, CONF_CLIENT_SSIDS: ["Home"]},
+        # An SSID of a security appliance, which is not listed, can be typed in.
+        {CONF_TRACK_CLIENTS: False, CONF_CLIENT_SSIDS: ["Home", "Branch MX"]},
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.options == {
         CONF_TRACK_CLIENTS: False,
         CONF_CLIENT_VLANS: [],
-        CONF_CLIENT_SSIDS: ["Home"],
+        CONF_CLIENT_SSIDS: ["Home", "Branch MX"],
     }
 
 

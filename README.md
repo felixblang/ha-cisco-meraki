@@ -140,9 +140,10 @@ connection.
 
 Wi-Fi and wired clients seen in the organization's networks (or the networks you
 select) in the last hour can get a **device tracker**. It is home while Meraki reports
-the client online, and shows its IP address, MAC address and hostname. Each tracked
-client gets a device in Home Assistant, so client trackers are off when you add the
-integration; turn on **Client trackers** in the integration's **Configure** dialog.
+the client online, and shows its IP address, MAC address and hostname. From Home
+Assistant 2026.11 on, each tracked client gets a device, so client trackers are off
+when you add the integration; turn on **Client trackers** in the integration's
+**Configure** dialog.
 Setups from before version 0.12.0 keep tracking clients. Like other network-based
 trackers, new trackers are disabled until you enable them, unless another integration
 already knows the device by its MAC address. Turning **Client trackers** off removes
@@ -159,8 +160,9 @@ In the integration's **Configure** dialog, **Tracked client networks**, **Tracke
 client VLANs** and **Tracked client SSIDs** limit the trackers to clients in those
 networks, VLANs and SSIDs, for example only the home VLAN 1 and the IoT VLAN 11, or
 only your household Wi-Fi; leave them empty to track every client. A client has to
-match all of them, and choosing SSIDs leaves out wired clients. The client counts
-still include all clients. When you narrow the selection, the trackers
+match all of them, and choosing SSIDs leaves out wired clients. The SSIDs of access
+points are listed; type in others, such as those of security appliances with Wi-Fi.
+The client counts still include all clients. When you narrow the selection, the trackers
 of clients outside it are removed, together with the devices Home Assistant created
 for them; a tracker that was added to another integration's device leaves that device
 alone. For clients that are not among the clients of the last hour, the integration

@@ -90,9 +90,14 @@ def options_schema(
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
+            # Only access points' SSIDs are listed; those of security appliances and
+            # teleworker gateways can be typed in.
             vol.Optional(CONF_CLIENT_SSIDS): SelectSelector(
                 SelectSelectorConfig(
-                    options=ssids, multiple=True, mode=SelectSelectorMode.DROPDOWN
+                    options=ssids,
+                    multiple=True,
+                    custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
         }
