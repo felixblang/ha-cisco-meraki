@@ -16,9 +16,11 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.cisco_meraki.api import CALLER
 from custom_components.cisco_meraki.const import (
     CONF_CLIENT_NETWORKS,
+    CONF_CLIENT_SSIDS,
     CONF_CLIENT_VLANS,
     CONF_NETWORKS,
     CONF_ORGANIZATION_ID,
+    CONF_TRACK_CLIENTS,
     DOMAIN,
 )
 
@@ -45,7 +47,10 @@ async def test_single_organization(hass: HomeAssistant, mock_client: MagicMock) 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == ORG_NAME
     assert result["data"] == {CONF_API_KEY: API_KEY, CONF_ORGANIZATION_ID: ORG_ID}
-    assert result["options"] == {CONF_NETWORKS: [NETWORK_ID]}
+    assert result["options"] == {
+        CONF_NETWORKS: [NETWORK_ID],
+        CONF_TRACK_CLIENTS: False,
+    }
     assert result["result"].unique_id == ORG_ID
     mock_client.__aexit__.assert_awaited()
 
@@ -75,7 +80,7 @@ async def test_multiple_organizations(
     # An empty selection means all networks.
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["options"] == {CONF_NETWORKS: []}
+    assert result["options"] == {CONF_NETWORKS: [], CONF_TRACK_CLIENTS: False}
     assert result["title"] == "Other"
     assert result["data"][CONF_ORGANIZATION_ID] == "999"
 
@@ -138,7 +143,7 @@ async def test_single_network_skips_selection(
         result["flow_id"], {CONF_API_KEY: API_KEY}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["options"] == {CONF_NETWORKS: []}
+    assert result["options"] == {CONF_NETWORKS: [], CONF_TRACK_CLIENTS: False}
 
 
 async def test_already_configured(
@@ -200,7 +205,12 @@ async def test_options_flow(
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.options == {CONF_NETWORKS: ["N_2"], CONF_CLIENT_VLANS: []}
+    # Entries from before the client tracker option keep their trackers.
+    assert mock_config_entry.options == {
+        CONF_NETWORKS: ["N_2"],
+        CONF_TRACK_CLIENTS: True,
+        CONF_CLIENT_VLANS: [],
+    }
 
     # Both test devices are in NETWORK_ID, so the filter leaves nothing.
     assert NETWORK_ID not in mock_config_entry.options[CONF_NETWORKS]
@@ -229,8 +239,34 @@ async def test_options_flow_client_filter(
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.options == {
+        CONF_TRACK_CLIENTS: True,
         CONF_CLIENT_NETWORKS: [NETWORK_ID],
         CONF_CLIENT_VLANS: ["1", "11"],
+    }
+
+
+async def test_options_flow_ssids_and_off(
+    hass: HomeAssistant, mock_client: MagicMock, mock_config_entry: MockConfigEntry
+) -> None:
+    """The SSIDs of the networks are offered; client trackers can be turned off."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    schema = result["data_schema"].schema
+    ssids = next(key for key in schema if key == CONF_CLIENT_SSIDS)
+    assert schema[ssids].config["options"] == ["Guests", "Home"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_TRACK_CLIENTS: False, CONF_CLIENT_SSIDS: ["Home"]},
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_config_entry.options == {
+        CONF_TRACK_CLIENTS: False,
+        CONF_CLIENT_VLANS: [],
+        CONF_CLIENT_SSIDS: ["Home"],
     }
 
 

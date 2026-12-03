@@ -20,7 +20,9 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.cisco_meraki.const import (
     CONF_CLIENT_NETWORKS,
+    CONF_CLIENT_SSIDS,
     CONF_CLIENT_VLANS,
+    CONF_TRACK_CLIENTS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -388,6 +390,118 @@ async def test_filter_removes_trackers(
         (dr.CONNECTION_NETWORK_MAC, nas_mac), other_entry.entry_id
     )
     assert nas.config_entry_id == other_entry.entry_id
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default", "freezer")
+async def test_ssid_filter(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    clients: list[dict[str, Any]],
+) -> None:
+    """Only Wi-Fi clients on the selected SSIDs get a tracker; wired clients not."""
+    clients[0]["ssid"] = "Home"
+    clients[2]["ssid"] = "Guests"
+    _set_options(hass, mock_config_entry, {CONF_CLIENT_SSIDS: ["Home"]})
+    await _setup(hass, mock_config_entry)
+
+    assert hass.states.get(PHONE).state == STATE_HOME
+    assert hass.states.get("device_tracker.nas") is None
+    assert hass.states.get("device_tracker.aa_bb_cc_10_00_03") is None
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default", "freezer")
+async def test_ssid_and_vlan_filter(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    clients: list[dict[str, Any]],
+) -> None:
+    """A client has to match the selected VLANs and SSIDs."""
+    _vlans(clients, 1, 1, 11)
+    clients[0]["ssid"] = "Home"
+    clients[2]["ssid"] = "Home"
+    _set_options(
+        hass,
+        mock_config_entry,
+        {CONF_CLIENT_VLANS: ["1"], CONF_CLIENT_SSIDS: ["Home"]},
+    )
+    await _setup(hass, mock_config_entry)
+
+    assert hass.states.get(PHONE).state == STATE_HOME
+    # Wired, and in VLAN 11.
+    assert hass.states.get("device_tracker.nas") is None
+    assert hass.states.get("device_tracker.aa_bb_cc_10_00_03") is None
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default", "clients", "freezer")
+async def test_off_for_new_entries(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """New entries track no clients until client trackers are turned on."""
+    _set_options(hass, mock_config_entry, {CONF_TRACK_CLIENTS: False})
+    await _setup(hass, mock_config_entry)
+
+    assert not [
+        e
+        for e in er.async_entries_for_config_entry(
+            entity_registry, mock_config_entry.entry_id
+        )
+        if e.domain == "device_tracker"
+    ]
+
+
+@pytest.mark.usefixtures("clients", "freezer")
+async def test_turning_off_removes_trackers(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Turning client trackers off removes them and the devices created for them."""
+    other_entry = MockConfigEntry(domain="other")
+    other_entry.add_to_hass(hass)
+    device_registry.async_get_or_create(
+        config_entry_id=other_entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, PHONE_MAC)},
+    )
+    await _setup(hass, mock_config_entry)
+    trackers = [
+        e
+        for e in er.async_entries_for_config_entry(
+            entity_registry, mock_config_entry.entry_id
+        )
+        if e.domain == "device_tracker"
+    ]
+    own_devices = [
+        e.device_id
+        for e in trackers
+        if e.device_id
+        and device_registry.async_get(e.device_id).config_entry_id
+        == mock_config_entry.entry_id
+    ]
+    assert len(trackers) == 3
+    assert own_devices
+
+    hass.config_entries.async_update_entry(
+        mock_config_entry, options={CONF_TRACK_CLIENTS: False}
+    )
+    await hass.config_entries.async_reload(mock_config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not [
+        e
+        for e in er.async_entries_for_config_entry(
+            entity_registry, mock_config_entry.entry_id
+        )
+        if e.domain == "device_tracker"
+    ]
+    for device_id in own_devices:
+        assert device_registry.async_get(device_id) is None
+    # Another integration's device stays.
+    assert device_registry.async_get_device_by_connection(
+        (dr.CONNECTION_NETWORK_MAC, PHONE_MAC), other_entry.entry_id
+    )
 
 
 @pytest.mark.usefixtures("entity_registry_enabled_by_default", "clients", "freezer")

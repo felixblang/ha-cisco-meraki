@@ -94,6 +94,8 @@ class MerakiClient:
     last_seen: datetime | None
     # The VLAN ID as the API reports it, as a string; None if it reports none.
     vlan: str | None = None
+    # The SSID of a Wi-Fi client; None for wired clients.
+    ssid: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1221,6 +1223,7 @@ def _merge_clients(
                 online=item.get("status") == "Online",
                 last_seen=_parse_last_seen(item.get("lastSeen")),
                 vlan=None if (vlan := item.get("vlan")) in (None, "") else str(vlan),
+                ssid=item.get("ssid") or None,
             )
             # A client that moved between networks is listed in both.
             if (known := clients.get(mac)) is None or _is_more_recent(client, known):

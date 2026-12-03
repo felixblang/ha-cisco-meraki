@@ -13,6 +13,10 @@ CONF_NETWORKS = "networks"
 # Only clients in these networks and VLANs get a tracker; empty means all of them.
 CONF_CLIENT_NETWORKS = "client_networks"
 CONF_CLIENT_VLANS = "client_vlans"
+CONF_CLIENT_SSIDS = "client_ssids"
+# Home Assistant gives every client tracker a device, so trackers are off for new
+# entries until they are turned on.
+CONF_TRACK_CLIENTS = "track_clients"
 
 # Device, port and uplink status.
 DEFAULT_SCAN_INTERVAL = timedelta(minutes=1)
