@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 from meraki import APIError
 
@@ -37,8 +38,24 @@ OBJECT_TYPES = ("person", "vehicle")
 # this long is polled through the API.
 MQTT_FRESH = timedelta(minutes=2)
 
+# Detections flicker: a parked car is lost for a frame and found again, so a count
+# drops and comes back several times a second. A count that rises is taken at once;
+# one that drops only once it has stayed lower for this long, even if the camera
+# goes quiet in the meantime.
+COUNT_DROP_HOLD = timedelta(seconds=3)
+
 LIGHT = "light"
 AUDIO_LEVEL = "audio_level"
+
+
+@dataclass(slots=True)
+class _HeldDrop:
+    """A count that dropped and is not written yet."""
+
+    since: datetime
+    # The latest lower count the camera reported.
+    value: SenseValue
+    cancel: CALLBACK_TYPE
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +64,7 @@ class SenseValue:
 
     serial: str
     key: str
-    # Counts are whole numbers, light and audio level are not.
+    # Counts and light are whole numbers, the audio level is not.
     value: int | float
     # Zone ID and object type, for zone counts.
     zone_id: str | None = None
@@ -78,7 +95,12 @@ def parse_message(topic: str, payload: Any) -> list[SenseValue]:
     if subtopic in SCALAR_SUBTOPICS:
         key, field = SCALAR_SUBTOPICS[subtopic]
         value = data.get(field)
-        return [SenseValue(serial, key, float(value))] if _is_number(value) else []
+        if not _is_number(value):
+            return []
+        # Cameras report light to a tenth of a lux, which changes with nearly every
+        # message; whole lux are as precise as the light sensor is useful.
+        rounded = math.floor(value + 0.5) if key == LIGHT else float(value)
+        return [SenseValue(serial, key, rounded)]
 
     # Zone topics carry counts; raw_detections, audio_detections and the like do not.
     counts = data.get("counts")
@@ -129,8 +151,9 @@ def _is_number(value: Any) -> bool:
 class MerakiCameraSense:
     """The latest MV Sense values of an organization's cameras."""
 
-    def __init__(self, serials: list[str]) -> None:
+    def __init__(self, hass: HomeAssistant, serials: list[str]) -> None:
         """Initialize for the given camera serials."""
+        self.hass = hass
         self.serials = set(serials)
         # Camera serial -> zone ID -> zone name.
         self.zone_names: dict[str, dict[str, str]] = {}
@@ -139,6 +162,9 @@ class MerakiCameraSense:
         self._update_listeners: dict[tuple[str, str], list[Callable[[], None]]] = {}
         # Camera serial -> when it last published over MQTT.
         self._mqtt_seen: dict[str, datetime] = {}
+        # (Camera serial, key) -> a count lower than the current one, reported over
+        # MQTT and not written yet.
+        self._held_drops: dict[tuple[str, str], _HeldDrop] = {}
 
     async def async_poll(self, client: AsyncDashboardAPI) -> None:
         """Poll the cameras that are not publishing over MQTT."""
@@ -147,6 +173,8 @@ class MerakiCameraSense:
             seen = self._mqtt_seen.get(serial)
             if seen is not None and now - seen < MQTT_FRESH:
                 continue
+            # The API replaces MQTT for this camera; a drop it held is outdated.
+            self._release_held_drops(serial)
             try:
                 zones = await client.camera.getDeviceCameraAnalyticsRecent(serial)
             except APIError as err:
@@ -158,9 +186,59 @@ class MerakiCameraSense:
     @callback
     def async_mqtt_received(self, value: SenseValue) -> None:
         """Store a value received over MQTT."""
-        if value.serial in self.serials:
-            self._mqtt_seen[value.serial] = dt_util.utcnow()
-        self.async_set(value)
+        if value.serial not in self.serials:
+            return
+        now = dt_util.utcnow()
+        self._mqtt_seen[value.serial] = now
+        key = (value.serial, value.key)
+        previous = self.values.get(key)
+        if (
+            value.object_type is None
+            or previous is None
+            or value.value >= previous.value
+        ):
+            self._release_held_drop(key)
+            self.async_set(value)
+            return
+
+        held = self._held_drops.get(key)
+        if held is None:
+            self._held_drops[key] = _HeldDrop(
+                now,
+                value,
+                async_call_later(
+                    self.hass,
+                    COUNT_DROP_HOLD,
+                    callback(lambda _now: self._async_write_held_drop(key)),
+                ),
+            )
+            return
+        held.value = value
+        if now - held.since >= COUNT_DROP_HOLD:
+            self._async_write_held_drop(key)
+
+    @callback
+    def _async_write_held_drop(self, key: tuple[str, str]) -> None:
+        """Write a dropped count that has stayed lower for long enough."""
+        if (held := self._release_held_drop(key)) is not None:
+            self.async_set(held.value)
+
+    def _release_held_drop(self, key: tuple[str, str]) -> _HeldDrop | None:
+        """Forget a held drop and cancel its timer."""
+        if (held := self._held_drops.pop(key, None)) is not None:
+            held.cancel()
+        return held
+
+    def _release_held_drops(self, serial: str) -> None:
+        """Forget the drops held for a camera."""
+        for key in [key for key in self._held_drops if key[0] == serial]:
+            self._release_held_drop(key)
+
+    @callback
+    def async_shutdown(self) -> None:
+        """Cancel the timers of all held drops."""
+        for serial in self.serials:
+            self._release_held_drops(serial)
 
     async def async_load_zone_names(self, client: AsyncDashboardAPI) -> None:
         """Look up the names of the cameras' analytics zones."""
