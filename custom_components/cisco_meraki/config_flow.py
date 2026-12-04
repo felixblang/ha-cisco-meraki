@@ -14,6 +14,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -27,12 +28,15 @@ from meraki import APIError
 from .api import async_close_client, async_create_client, is_auth_error
 from .const import (
     CONF_CLIENT_NETWORKS,
+    CONF_CLIENT_SSIDS,
     CONF_CLIENT_VLANS,
     CONF_NETWORKS,
     CONF_ORGANIZATION_ID,
+    CONF_TRACK_CLIENTS,
     DOMAIN,
     LOGGER,
 )
+from .device_tracker import tracks_clients
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -67,17 +71,30 @@ def networks_schema(networks: list[dict[str, Any]]) -> vol.Schema:
     return vol.Schema({vol.Optional(CONF_NETWORKS): _networks_selector(networks)})
 
 
-def options_schema(networks: list[dict[str, Any]]) -> vol.Schema:
-    """Return the options: networks, and the networks and VLANs of tracked clients."""
+def options_schema(
+    networks: list[dict[str, Any]], ssids: list[str], *, track_clients: bool
+) -> vol.Schema:
+    """Return the options: networks, and which clients get a tracker."""
     return vol.Schema(
         {
             vol.Optional(CONF_NETWORKS): _networks_selector(networks),
+            vol.Required(CONF_TRACK_CLIENTS, default=track_clients): BooleanSelector(),
             vol.Optional(CONF_CLIENT_NETWORKS): _networks_selector(networks),
             # VLAN IDs are typed in; the API has no list of a network's VLANs that
             # works for every network type.
             vol.Optional(CONF_CLIENT_VLANS): SelectSelector(
                 SelectSelectorConfig(
                     options=[],
+                    multiple=True,
+                    custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            # Only access points' SSIDs are listed; those of security appliances and
+            # teleworker gateways can be typed in.
+            vol.Optional(CONF_CLIENT_SSIDS): SelectSelector(
+                SelectSelectorConfig(
+                    options=ssids,
                     multiple=True,
                     custom_value=True,
                     mode=SelectSelectorMode.DROPDOWN,
@@ -241,7 +258,8 @@ class MerakiConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_API_KEY: self._api_key,
                 CONF_ORGANIZATION_ID: self._organization_id,
             },
-            options={CONF_NETWORKS: networks},
+            # Client trackers are turned on in the options.
+            options={CONF_NETWORKS: networks, CONF_TRACK_CLIENTS: False},
         )
 
     async def _async_fetch_organizations(
@@ -307,10 +325,19 @@ class MerakiOptionsFlow(OptionsFlow):
             LOGGER.debug("Could not list networks: %s", err)
             return self.async_abort(reason="cannot_connect")
 
+        # SSIDs with the same name in several networks are one choice; chosen SSIDs
+        # that are gone stay, so saving does not drop them.
+        ssids = sorted(
+            {ssid.name for ssid in entry.runtime_data.data.ssids.values() if ssid.name}
+            | set(entry.options.get(CONF_CLIENT_SSIDS) or ()),
+            key=str.lower,
+        )
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                options_schema(networks),
+                options_schema(
+                    networks, ssids, track_clients=tracks_clients(entry.options)
+                ),
                 user_input or entry.options,
             ),
             errors=errors,

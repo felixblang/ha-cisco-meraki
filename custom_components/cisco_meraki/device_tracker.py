@@ -13,7 +13,13 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from meraki import APIError
 
-from .const import CONF_CLIENT_NETWORKS, CONF_CLIENT_VLANS, LOGGER
+from .const import (
+    CONF_CLIENT_NETWORKS,
+    CONF_CLIENT_SSIDS,
+    CONF_CLIENT_VLANS,
+    CONF_TRACK_CLIENTS,
+    LOGGER,
+)
 from .coordinator import MerakiDataUpdateCoordinator
 
 if TYPE_CHECKING:
@@ -27,18 +33,28 @@ if TYPE_CHECKING:
 PARALLEL_UPDATES = 0
 
 
+def tracks_clients(options: Mapping[str, Any]) -> bool:
+    """Return True if client trackers are on."""
+    # Entries from before the option track clients; new entries start without.
+    return bool(options.get(CONF_TRACK_CLIENTS, True))
+
+
 def client_filter(
     options: Mapping[str, Any],
 ) -> Callable[[MerakiClient], bool] | None:
     """Return whether a client gets a tracker, or None if every client does."""
     networks = set(options.get(CONF_CLIENT_NETWORKS) or ())
     vlans = {str(vlan) for vlan in options.get(CONF_CLIENT_VLANS) or ()}
-    if not networks and not vlans:
+    ssids = set(options.get(CONF_CLIENT_SSIDS) or ())
+    if not networks and not vlans and not ssids:
         return None
 
     def _matches(client: MerakiClient) -> bool:
-        return (not networks or client.network_id in networks) and (
-            not vlans or client.vlan in vlans
+        return (
+            (not networks or client.network_id in networks)
+            and (not vlans or client.vlan in vlans)
+            # Wired clients have no SSID, so choosing SSIDs leaves them out.
+            and (not ssids or client.ssid in ssids)
         )
 
     return _matches
@@ -62,6 +78,10 @@ async def async_setup_entry(
         )
         if registry_entry.domain == Platform.DEVICE_TRACKER
     ]
+    if not tracks_clients(entry.options):
+        for registry_entry in registry_entries:
+            _async_remove_tracker(hass, entry, registry_entry)
+        return
     if matches:
         # Trackers of current clients outside the filter go right away.
         kept = [
@@ -161,7 +181,15 @@ def _async_remove_if_excluded(
     # A client that has not been seen for a month keeps its tracker.
     if client is None or matches(client):
         return False
+    _async_remove_tracker(hass, entry, registry_entry)
+    return True
 
+
+@callback
+def _async_remove_tracker(
+    hass: HomeAssistant, entry: MerakiConfigEntry, registry_entry: er.RegistryEntry
+) -> None:
+    """Remove a tracker and the device created for it."""
     entity_registry = er.async_get(hass)
     entity_registry.async_remove(registry_entry.entity_id)
     device_registry = dr.async_get(hass)
@@ -177,7 +205,6 @@ def _async_remove_if_excluded(
         )
     ):
         device_registry.async_remove_device(device_id)
-    return True
 
 
 def _mac(org_id: str, registry_entry: er.RegistryEntry) -> str:

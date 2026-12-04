@@ -55,13 +55,17 @@
         "title": "Cisco Meraki options",
         "data": {
           "networks": "Networks",
+          "track_clients": "Client trackers",
           "client_networks": "Tracked client networks",
-          "client_vlans": "Tracked client VLANs"
+          "client_vlans": "Tracked client VLANs",
+          "client_ssids": "Tracked client SSIDs"
         },
         "data_description": {
           "networks": "Only include devices from these networks. Leave empty to include all networks.",
+          "track_clients": "Give Wi-Fi and wired clients a device tracker for presence detection. From Home Assistant 2026.11 on, each tracked client gets a device, so narrow them down below. Turning this off removes all client trackers and their devices.",
           "client_networks": "Only clients in these networks get a device tracker. Leave empty to track clients in all networks.",
-          "client_vlans": "Only clients in these VLANs get a device tracker, for example 1 and 11. Leave empty to track clients in all VLANs. Trackers of clients outside the selection are removed, together with the devices created for them."
+          "client_vlans": "Only clients in these VLANs get a device tracker, for example 1 and 11. Leave empty to track clients in all VLANs. Trackers of clients outside the selection are removed, together with the devices created for them.",
+          "client_ssids": "Only Wi-Fi clients on these SSIDs get a device tracker, for example your household Wi-Fi but not the guest network; wired clients are left out. The SSIDs of access points are listed; type in others, such as those of security appliances. Leave empty to track clients on all SSIDs and wired clients."
         }
       }
     },

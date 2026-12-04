@@ -138,12 +138,16 @@ connection.
 
 ### Client presence
 
-Every Wi-Fi or wired client seen in the organization's networks (or the networks you
-select) in the last hour gets a **device tracker**. It is home while Meraki reports
-the client online, and shows its IP address, MAC address and hostname. Like other
-network-based trackers, new trackers are disabled until you enable them, unless
-another integration already knows the device by its MAC address; the tracker is then
-added to that device.
+Wi-Fi and wired clients seen in the organization's networks (or the networks you
+select) in the last hour can get a **device tracker**. It is home while Meraki reports
+the client online, and shows its IP address, MAC address and hostname. From Home
+Assistant 2026.11 on, each tracked client gets a device, so client trackers are off
+when you add the integration; turn on **Client trackers** in the integration's
+**Configure** dialog.
+Setups from before version 0.12.0 keep tracking clients. Like other network-based
+trackers, new trackers are disabled until you enable them, unless another integration
+already knows the device by its MAC address. Turning **Client trackers** off removes
+all client trackers and the devices created for them.
 
 A client that connects shows as home within about a minute. Meraki only marks a client
 offline after about five minutes without traffic, so a phone that leaves shows as away
@@ -152,16 +156,20 @@ the client counts anyway, so they need no extra requests. Bluetooth devices are 
 tracked.
 
 In organizations with many networks and VLANs, most clients are not worth a tracker.
-In the integration's **Configure** dialog, **Tracked client networks** and **Tracked
-client VLANs** limit the trackers to clients in those networks and VLANs, for example
-only the home VLAN 1 and the IoT VLAN 11; leave them empty to track every client. The
-client counts still include all clients. When you narrow the selection, the trackers
+In the integration's **Configure** dialog, **Tracked client networks**, **Tracked
+client VLANs** and **Tracked client SSIDs** limit the trackers to clients in those
+networks, VLANs and SSIDs, for example only the home VLAN 1 and the IoT VLAN 11, or
+only your household Wi-Fi; leave them empty to track every client. A client has to
+match all of them, and choosing SSIDs leaves out wired clients. The SSIDs of access
+points are listed; type in others, such as those of security appliances with Wi-Fi.
+The client counts still include all clients. When you narrow the selection, the trackers
 of clients outside it are removed, together with the devices Home Assistant created
 for them; a tracker that was added to another integration's device leaves that device
 alone. For clients that are not among the clients of the last hour, the integration
 looks up the clients of the last month once at every start, one request per network
 with clients; a tracker whose client was not seen in that month stays, as its VLAN
-is unknown. You can delete such a client device yourself from its device page.
+and SSID are unknown. You can delete such a client device yourself from its device
+page.
 
 ### MT sensors
 
