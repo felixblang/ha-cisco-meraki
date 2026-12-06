@@ -52,7 +52,6 @@ AUDIO_LEVEL = "audio_level"
 class _HeldDrop:
     """A count that dropped and is not written yet."""
 
-    since: datetime
     # The latest lower count the camera reported.
     value: SenseValue
     cancel: CALLBACK_TYPE
@@ -173,8 +172,6 @@ class MerakiCameraSense:
             seen = self._mqtt_seen.get(serial)
             if seen is not None and now - seen < MQTT_FRESH:
                 continue
-            # The API replaces MQTT for this camera; a drop it held is outdated.
-            self._release_held_drops(serial)
             try:
                 zones = await client.camera.getDeviceCameraAnalyticsRecent(serial)
             except APIError as err:
@@ -204,7 +201,6 @@ class MerakiCameraSense:
         held = self._held_drops.get(key)
         if held is None:
             self._held_drops[key] = _HeldDrop(
-                now,
                 value,
                 async_call_later(
                     self.hass,
@@ -213,9 +209,9 @@ class MerakiCameraSense:
                 ),
             )
             return
+        # The timer alone writes the drop: it runs on the monotonic clock, so a
+        # system clock that steps ahead does not end the hold early.
         held.value = value
-        if now - held.since >= COUNT_DROP_HOLD:
-            self._async_write_held_drop(key)
 
     @callback
     def _async_write_held_drop(self, key: tuple[str, str]) -> None:
@@ -229,16 +225,11 @@ class MerakiCameraSense:
             held.cancel()
         return held
 
-    def _release_held_drops(self, serial: str) -> None:
-        """Forget the drops held for a camera."""
-        for key in [key for key in self._held_drops if key[0] == serial]:
-            self._release_held_drop(key)
-
     @callback
     def async_shutdown(self) -> None:
         """Cancel the timers of all held drops."""
-        for serial in self.serials:
-            self._release_held_drops(serial)
+        for key in list(self._held_drops):
+            self._release_held_drop(key)
 
     async def async_load_zone_names(self, client: AsyncDashboardAPI) -> None:
         """Look up the names of the cameras' analytics zones."""

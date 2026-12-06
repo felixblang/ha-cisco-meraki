@@ -202,8 +202,27 @@ async def test_counts_drop_once_held(
 
     freezer.tick(timedelta(seconds=1))
     _fire_people(hass, 0)
+    async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get(FULL_FRAME_PEOPLE).state == "0"
+
+
+@pytest.mark.usefixtures("mqtt_mock", "mock_client")
+async def test_wall_clock_jump_does_not_end_hold(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A system clock that steps ahead does not end the hold early."""
+    await _setup(hass, mock_config_entry)
+    _fire_people(hass, 1)
+    await hass.async_block_till_done()
+    _fire_people(hass, 0)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=25))
+    _fire_people(hass, 0)
+    await hass.async_block_till_done()
+    assert hass.states.get(FULL_FRAME_PEOPLE).state == "1"
 
 
 def _fire_vehicles(hass: HomeAssistant, count: int) -> None:
